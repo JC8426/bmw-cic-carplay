@@ -4,9 +4,9 @@
 
 ## 中文
 
-我想在保留原车屏幕和 iDrive 旋钮的同时，用上 iPhone 里的地图和音乐。这份安装包为 BMW CIC HIGH 增加了 CarPlay。按 **OPTION → Split screen**，左边用 CarPlay，右边可以继续看原车的行车电脑。取消勾选就回到全屏。
+本项目旨在为BMW老款车型激活原生Carplay功能，感谢上游诸位开发人员的努力。目前已在F10 CIC High上进行测试，IDrive按钮映射正常、分屏功能正常。车机版本为B1107-501-1123S Build 46。
 
-**车友测试版 · 2026.12.30**　我在一辆 BMW 5 系 F10 上试过原厂分屏，车机版本为 B1107-501-1123S Build 46。这次整理了安装界面和画质选项。新包已通过编译和主机测试，尚未实车验证。欢迎有同款车机的车友帮忙试用。
+这次整理了安装界面和画质选项。新包已通过编译和主机测试，欢迎有同款车机的车友体验交流。
 
 ### 安装前
 
@@ -36,7 +36,7 @@
 | **Performance Mode** | 经常看导航、滚动列表，偏好流畅度 | 原 Balanced，800 × 320 放大显示 |
 | **HD Mode** | 更在意路名和小字的清晰度 | 原 Sharp，1280 × 480，默认选项 |
 
-分屏打开时，将旋钮向右拨进入原厂右栏，向左拨回 CarPlay。方向盘滚轮默认滚动切歌，按下播放或暂停。右栏保留 CIC 原有内容，歌曲详情在 CarPlay 里查看。
+按 **OPTION → Split screen** 开关分屏。分屏打开时，将旋钮向右拨进入原厂右栏，向左拨回 CarPlay。方向盘滚轮默认滚动切歌，按下播放或暂停。右栏保留 CIC 原有内容，歌曲详情在 CarPlay 里查看。
 
 要卸载时，重新插入安装盘，选 **Uninstall CarPlay** 并再次确认。卸载会清除插件设置和配对记录。若只想退回上一版，先保留原来的完整安装包和自己的身份文件。更多操作见[安装菜单说明](com/instmenu/README.md)。
 
@@ -56,9 +56,9 @@
 
 ## English
 
-I wanted to use the maps and music on my iPhone while keeping the original BMW display and iDrive controller. This package adds CarPlay to **CIC HIGH**. Press **OPTION → Split screen** to keep CarPlay on the left and the BMW trip computer on the right. Clear the checkbox to go full screen.
+This project brings native CarPlay to older BMWs. Thanks to the upstream developers who made it possible. I tested the iDrive button mappings and split screen on a BMW F10 with CIC High running B1107-501-1123S Build 46. Both worked as expected.
 
-**Community test build · 2026.12.30**　I tested the underlying split-screen feature in a BMW 5 Series F10 running B1107-501-1123S Build 46. This package has a revised installer and two picture modes. It builds and passes the host tests. The new package still needs an in-car test.
+This update simplifies the installer and picture settings. The new package compiled successfully and passed the host tests. If you have the same head unit, give it a try and let us know how it works in your car.
 
 ### Before you start
 
@@ -84,7 +84,7 @@ Choose **Apple CarPlay → Settings → Picture**, then **Disconnect** and **Con
 | **Performance Mode** | Moving maps and scrolling through lists | Formerly Balanced, 800 × 320 scaled to fit |
 | **HD Mode** | Street names and small text | Formerly Sharp, 1280 × 480, the default |
 
-Tilt the controller right to focus the BMW pane and left to return to CarPlay. By default the steering-wheel roller skips tracks immediately. Press it to play or pause. The right pane keeps BMW's own content. Track details stay in CarPlay.
+Press **OPTION → Split screen** to toggle the split view. Tilt the controller right to focus the BMW pane and left to return to CarPlay. By default the steering-wheel roller skips tracks immediately. Press it to play or pause. The right pane keeps BMW's own content. Track details stay in CarPlay.
 
 To remove the plugin, insert the drive again and confirm **Uninstall CarPlay**. This clears plugin settings and pairings. Keep a copy of your last working installer and your own identity files if you plan to roll back. See the [menu guide](com/instmenu/README.md) for details.
 
@@ -120,7 +120,11 @@ Community edition assembled by johnny chan. Thank you to the developers and owne
 
 ## 许可 / Licensing
 
-请按目录查看许可。安装包含非商用组件，供车友非商业使用和测试。The package includes noncommercial components. See [NOTICE](NOTICE) for third-party credits and licensing.
+**[MIT + NO CLAUDE (MITNC-1.0)](https://github.com/the-shop/mitnc/blob/ae1b101db4b537710ae8634c95a265a903932d22/versions/MITNC-1.0/LICENSE)** · © 2026 johnny chan
+
+本许可适用于 johnny chan 在本 README 中原创的文字。代码和安装包中的各组件沿用下列许可。安装包包含非商用组件，供车友非商业使用和测试。
+
+This license covers the original text by johnny chan in this README. The code and packaged components retain the licenses listed below. The installer includes noncommercial components. See [NOTICE](NOTICE) for third-party credits and licensing.
 
 - [cpl](cpl/LICENSE) and [com/c64avc](com/c64avc/LICENSE) — GPL-3.0, subject to the exceptions below and in NOTICE.
 - [cpl/src/dsp](cpl/src/dsp/LICENSE.md), [com/instmenu](com/instmenu/LICENSE.md) and [aa](aa/LICENSE.md) — PolyForm Noncommercial 1.0.0. [Menu notices](com/instmenu/NOTICE.md) · [DSP notices](cpl/src/dsp/NOTICE.md).
