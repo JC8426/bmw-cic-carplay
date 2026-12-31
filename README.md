@@ -8,6 +8,8 @@
 
 这次整理了安装界面和画质选项。新包已通过编译和主机测试，欢迎有同款车机的车友体验交流。
 
+**社区版 2027.1.1** 加入了两项[麦克风兼容性更新](#麦克风和通话)。如果 Siri 听不到你的指令，或通话时对方听不到你的声音，可以试试这版。已经安装过的车友直接选 **Update CarPlay** 即可。两项改动均已通过主机模拟测试，未实车验证。
+
 ### 安装前
 
 - 适用机型为 **CIC HIGH（Navigation Professional）**。请先确认车机型号和软件版本。CIC MID、NBT 和 EVO 用的是其他方案。
@@ -40,6 +42,37 @@
 
 要卸载时，重新插入安装盘，选 **Uninstall CarPlay** 并再次确认。卸载会清除插件设置和配对记录。若只想退回上一版，先保留原来的完整安装包和自己的身份文件。更多操作见[安装菜单说明](com/instmenu/README.md)。
 
+### 麦克风和通话
+
+有些亚洲版 CIC 在中文菜单下找不到对应的原车语音语言，麦克风也会跟着停用。新版会先检查车机版本和语言列表。只有原车语音语言为空、且车机提供美式英语时，才会在 CarPlay 连接期间临时申请 `en_US`。正常断开后，等音频空闲再请求恢复。CIC 菜单和 Siri 仍用你选的语言。
+
+另一种情况是原车电话刚占用过语音通道，CIC 暂时拒绝 CarPlay 接入。连续三次被拒后，只要 iPhone 还在请求麦克风，插件就会每隔 5 秒再试一次。结束通话或退出 Siri 后重试停止。
+
+#### 按车上的设备核对编码
+
+这次的[语音适配表](cpl/src/plugin/svs_builds.h)包含 F10 实测车使用的 `1123S`，以及 E89 中国版 `1143A`、F 系中国版 `1215A` 等。实际启用还要通过车机地区和软件特征检查。
+
+即使都是 F10，原厂选装和后期改装也会影响麦克风接在哪里。先查接线和电话模块，再看下表中对应的行。E 系常用 NCS Expert，F 系常用 E-Sys。安装包不会改写车辆编码。改动前先备份原值，改完重启 CIC。详见[上游编码表](https://github.com/wdijahah/bmw-cic-mmi/blob/2026.12.19/README.md#required-cic-coding)。
+
+| 实车配置 | 核对位置 | 参考值 |
+|---|---|---|
+| 所有 CIC HIGH | CIC / HU_CIC | `REMOTE_HMI = aktiv` 加载插件，`SVS = aktiv` 启用语音 |
+| 麦克风接电话模块，经 MOST 传到 CIC | CIC / HU_CIC | `MIC_OVER_MOST = aktiv` |
+| 麦克风直接接 CIC | CIC / HU_CIC | `MIC_OVER_MOST = nicht_aktiv` |
+| 装有 Combox | Combox | `BT_EIN_AUS = aktiv` |
+| MULF2 High，无 TCU | MULF2 High | `MIC_SOURCE = mic_from_wire`，上游尚未实车验证 |
+| MULF2 High，带 TCU | MULF2 High | `MIC_SOURCE = mic_from_most_or_no_mic`，上游尚未实车验证 |
+| MULF2 Basic 或 TCU 本身 | 对应模块 | 上游未列出额外编码项 |
+
+#### 如果对方听不见你
+
+1. **先试原车免提。** 停车后断开 CarPlay。车上有原厂蓝牙电话的，先打一通电话，确认对方能听清。这里也无声的话，先查原车麦克风、接线和电话模块。
+2. **分开试 Siri 和电话。** 结束原车通话，暂时断开 iPhone 与原车的蓝牙电话连接，用 USB 连接 CarPlay。问 Siri 一个问题，再打一通电话，确认通话音频选的是 CarPlay。能听到音乐只能说明播放正常。
+3. **中文菜单下无声时做一次对照。** 如果 CIC 有 English (UK)，临时切换后重连测试，再换回中文重测。记下两次结果和 CIC 软件版本。车机版本或可用语言不匹配时，插件会保留原设置。
+4. **需要日志时**，先打开 **Apple CarPlay → Settings → Logging**，重新连接并复现一次。点 **Disconnect**，拔下手机，插回安装盘，等日志复制结束后选 **Close**。查看 `CPLOGS/` 里本次导出的文件夹，编号代表导出批次。排查完可以关闭 Logging。
+
+在 `cicplay.log` 里核对版本 `2027.1.1`。看 `MicMostEn` 判断当前输入路径，`1` 为 MOST，`0/2` 为内部输入。说话时观察 `FACBMIC` 的输入电平。在 `plugin.log` 里查 `svs:`、`0x31 refused` 和 `0x31 granted`。如果已经获准使用语音通道，讲话时电平却一直为零，优先核对上表中的麦克风路径。反馈时请附上电话模块、菜单语言、Siri 和通话各自的结果，只贴脱敏后的相关几行。
+
 ### 已知问题和反馈
 
 | 现象 | 目前的观察和建议 |
@@ -59,6 +92,8 @@
 This project brings native CarPlay to older BMWs. Thanks to the upstream developers who made it possible. I tested the iDrive button mappings and split screen on a BMW F10 with CIC High running B1107-501-1123S Build 46. Both worked as expected.
 
 This update simplifies the installer and picture settings. The new package compiled successfully and passed the host tests. If you have the same head unit, give it a try and let us know how it works in your car.
+
+**Community 2027.1.1** includes two [microphone compatibility changes](#microphone-and-calls). If Siri or callers can't hear you, choose **Update CarPlay** on an existing installation. Both changes passed simulated host tests and still need in-car testing.
 
 ### Before you start
 
@@ -88,6 +123,37 @@ Press **OPTION → Split screen** to toggle the split view. Tilt the controller 
 
 To remove the plugin, insert the drive again and confirm **Uninstall CarPlay**. This clears plugin settings and pairings. Keep a copy of your last working installer and your own identity files if you plan to roll back. See the [menu guide](com/instmenu/README.md) for details.
 
+### Microphone and calls
+
+On some Asian CIC units, selecting a Chinese menu leaves BMW's speech system without a matching language. This can also disable the microphone. On supported builds, the plugin requests US English (`en_US`) for the CarPlay session only if BMW has no speech language set and lists US English as available. After a normal disconnect, it requests the original setting once audio is idle. Your CIC menu and Siri language stay as you set them.
+
+CIC can also refuse the voice channel temporarily, for example just after a BMW hands-free call. After three refusals, the plugin retries every five seconds while the iPhone still requests microphone input. Retries stop when that request ends.
+
+#### Check the equipment fitted to your car
+
+The [speech profile table](cpl/src/plugin/svs_builds.h) includes the `1123S` build in the test F10, the Chinese E89 `1143A` and Chinese F-series `1215A`, among others. The plugin also checks the regional variant and firmware signature before requesting a language change.
+
+Two F10s can have different microphone wiring, especially after a retrofit. Identify the phone module and follow the microphone cable before choosing the relevant rows. Common tools are NCS Expert for E-series cars and E-Sys for F-series cars. The installer leaves vehicle coding untouched. Save the original values before changing anything and restart CIC afterwards. See the [upstream coding guide](https://github.com/wdijahah/bmw-cic-mmi/blob/2026.12.19/README.md#required-cic-coding).
+
+| Equipment or wiring | Module to check | Reference setting |
+|---|---|---|
+| All CIC HIGH units | CIC / HU_CIC | `REMOTE_HMI = aktiv` for the plugin, `SVS = aktiv` for speech |
+| Microphone wired to a phone module that sends audio over MOST | CIC / HU_CIC | `MIC_OVER_MOST = aktiv` |
+| Microphone wired directly to CIC | CIC / HU_CIC | `MIC_OVER_MOST = nicht_aktiv` |
+| Combox fitted | Combox | `BT_EIN_AUS = aktiv` |
+| MULF2 High without a TCU | MULF2 High | `MIC_SOURCE = mic_from_wire` (unconfirmed in-car upstream) |
+| MULF2 High with a TCU | MULF2 High | `MIC_SOURCE = mic_from_most_or_no_mic` (unconfirmed in-car upstream) |
+| MULF2 Basic or the TCU itself | Respective module | No additional setting listed upstream |
+
+#### If Siri or callers can't hear you
+
+1. **Check BMW hands-free first.** Park and disconnect CarPlay. If the car has factory Bluetooth calling, make a call and ask whether the other person can hear you. If this also fails, check the microphone, wiring and phone module first.
+2. **Test Siri and calls separately.** End the BMW call, temporarily disconnect the iPhone from BMW Bluetooth calling and connect CarPlay over USB. Ask Siri a question, then make a call with CarPlay selected as the audio route. Music playback only tests the output.
+3. **If the CIC menu is in Chinese**, try English (UK) if available, reconnect and repeat the test. Switch back to Chinese and try again. Note both results and the CIC build. The plugin leaves the speech setting alone if the build or language list doesn't match.
+4. **To collect logs**, enable **Apple CarPlay → Settings → Logging**, reconnect and reproduce the problem once. Choose **Disconnect**, unplug the phone and insert the installer drive. Wait for the copy to finish, then choose **Close**. Open the folder from this export under `CPLOGS/`. The folder number counts exports. Turn Logging off when done.
+
+Check `cicplay.log` for version `2027.1.1` and the `FACBMIC` input levels while speaking. The input path appears under `MicMostEn` (`1` for MOST, `0/2` for internal input). In `plugin.log`, look for `svs:`, `0x31 refused` and `0x31 granted`. If CIC granted the voice channel but the input stays at zero while you talk, start with the microphone routing in the table above. When reporting a problem, include the phone module, menu language, separate Siri and call results, and just the relevant lines with personal details removed.
+
 ### Known issues and feedback
 
 | Symptom | What to try |
@@ -109,6 +175,8 @@ The drive stores installation reports and can collect earlier logs. Share only r
 Community edition assembled by johnny chan. Thank you to the developers and owners who built and tested the original integration.
 
 - [wdijahah and the BMW CIC MMI contributors](https://github.com/wdijahah/bmw-cic-mmi) — 原生 CarPlay 与安装工具 / native integration and installer.
+- [TWJ1997 · PR 341](https://github.com/wdijahah/bmw-cic-mmi/pull/341) and [wdijahah](https://github.com/wdijahah/bmw-cic-mmi/tree/2026.12.19) — 中文菜单下的麦克风兼容性 / microphone support with Chinese CIC menus.
+- [frvnzz · PR 345](https://github.com/wdijahah/bmw-cic-mmi/pull/345) and wdijahah — 语音通道重试 / voice channel retries.
 - [as4 · PR 161](https://github.com/wdijahah/bmw-cic-mmi/pull/161) — 原厂分屏 / BMW split screen.
 - [ygoz88 · PR 299](https://github.com/wdijahah/bmw-cic-mmi/pull/299) — 画质模式 / picture modes. GCC builds [319](https://github.com/wdijahah/bmw-cic-mmi/pull/319) and [320](https://github.com/wdijahah/bmw-cic-mmi/pull/320), with [ubis](https://github.com/ubis/qnx6-sh4-toolchain).
 - [josemalm32](https://github.com/josemalm32), jmalm and scrypt_tokens — DSP 工具、菜单与显示 / DSP tools, menu and display work.

@@ -22,6 +22,8 @@ int open(const char*, int, ...);
 int write(int, const void*, unsigned int);
 int close(int);
 int read(int, void*, unsigned int);
+long lseek(int, long, int);
+int getpid(void);
 int fsync(int);
 int unlink(const char*);
 int rename(const char*, const char*);
@@ -707,6 +709,8 @@ static void visible_event(int vis) {
 #include "iba_firmware.h"
 #include "iba_marshal.h"
 #include "iba_profiles.h"
+#include "svs_language.h"
+#include "svs_builds.h"
 #include "ptt_scan.h"
 #include "ptt_stock.h"
 #include "mfl_roller.h"
@@ -807,8 +811,9 @@ static void clog_media(const char*, int);
 static void iba_audio_ack(void*, unsigned short h) {
     if (!voice_result(0, h, 1) && !prompt_result(0, h, 1) && iba_event(CPL_OP_AUDIO, h, 1)) clog_media("answer, granted", 1);
 }
-static void iba_audio_err(void*, unsigned short h, unsigned char) {
-    if (voice_result(0, h, 0) || prompt_result(0, h, 0)) return;
+static void iba_audio_err(void*, unsigned short h, unsigned char code) {
+    if (voice_result(0, h, 0)) { clog_val("voice: the CIC's error code", code); return; }
+    if (prompt_result(0, h, 0)) return;
     if (!iba_event(CPL_OP_AUDIO, h, 0)) return;
     clog_media("answer, granted", 0);
     g_iba_msg = CPL_MSG_SOURCE_REFUSED;
@@ -1855,6 +1860,7 @@ enum { JOB_CONNECT_AUTO = 1, JOB_VOICE = 2 /* only a tick: voice_tick() runs in 
        JOB_SRC_APP = 16 /* after the stock RADIO key: read which application HmiMain switched to (src_app_job) */,
        JOB_SRC_BACK = 32 /* page 410 shown again right after it: that application set again (src_back_job) */,
        JOB_RUN = 64 /* one-shot callback from CPPlugin.so to run on the HMI thread (cicplay_hmi_run) */,
+       JOB_SVS = 256 /* speech language maintenance only */,
        JOB_PAIR = 128 /* a Bluetooth pairing code came, or went: the pairing page (pair_job) */ };
 static void pair_job(void* app);
 static void pair_poll();
@@ -1901,7 +1907,9 @@ static int auto_pending() {
  *    hidden or never shown: calls and Siri go on in the background) or playing,
  *    never while it is starting or stopping, never while a media request is in
  *    flight; kept CPL_VOICE_HOLD_MS after the last "wanted"; refused -> retried
- *    CPL_VOICE_TRIES times, CPL_VOICE_RETRY_MS apart, per voice episode.
+ *    CPL_VOICE_TRIES times, CPL_VOICE_RETRY_MS apart, then every CPL_VOICE_SLOW_MS while the phone has the
+ *    mic open: the reason can end meanwhile (seen: the CIC's start, its sound off, its own Bluetooth call). Not for
+ *    sound alone: what is left of a missed call's ringtone would mute the music and play seconds later.
  *  - released when not wanted any more or when the session ended. A display start while
  *    it is held leaves 0x31 intact so active voice audio is not cut off: the picture comes
  *    at once and 0x80 is requested after 0x31 is released (audio_later). Prompts never need
@@ -1912,14 +1920,15 @@ static int auto_pending() {
  *  - the display stopping (MENU, PDC...) during voice keeps 0x31: the stop releases
  *    0x80 as usual, a refusal of that release is taken as released (iba_release_err).
  * A request without an answer by CPL_VOICE_ACK_MS is granted only if 0x31 is in the connection table (or the table
- * cannot be read), else taken back and tried again like a refused one (voice_unanswered); a release without one is
- * taken as released. */
+ * cannot be read), else taken back and tried again like a refused one, but not past CPL_VOICE_TRIES, since each holds
+ * up every other request and a display start for those 5 s (voice_unanswered); a release without one is taken as
+ * released. */
 enum { V_IDLE = 0, V_REQ, V_ON, V_REL, V_MEDIA };
 enum { CONN_VOICE = 0x31, CONN_MIC = 0x2e };
 static const unsigned short kPhoneConns[] = {0x40, 0x45, 0x90, 0x93};
 static struct {
     int st; unsigned handle; long since;   /* request in flight (V_REQ, V_REL, V_MEDIA) */
-    long last_want; int tries; long retry_at;
+    long last_want; int tries, given_up; long retry_at;
     int media_displaced, media_tries; long media_retry_at;
     int begin_wait, logged_want;
     int hsct_mic, hsct_mic_st, hsct_bt;    /* last reported 0x2e / phone_bt snapshot while V_ON */
@@ -1929,6 +1938,115 @@ static const char* volatile g_voice_note = "";
 static int voice_lib() { return g_cp_voice_wanted && g_cp_voice_conn; }
 static int voice_session() { return g_cp_polling && g_cp_busy && g_cp_busy(); }
 static int voice_in_flight() { return g_v.st == V_REQ || g_v.st == V_REL || g_v.st == V_MEDIA; }
+static int prompt_in_flight();
+static int voice_ptt_wanted(long now);
+/* ---- BMW's speech language (svs_language.h): 0 on an Asian CIC leaves the microphone's 0x2e out. svs_builds.h has the
+ * places. Everything is read through /proc/<pid>/as: the objects are HmiMain's, and may not be up yet. ---- */
+/* The language state and build lookup belong to the HMI executor. The
+ * session thread can request an initial or final tick and sees only this
+ * scheduler flag under g_auto_mtx. */
+static int g_svs_wake = 0;
+static SvsLanguage g_svs;
+static const SvsBuild* g_svs_b = 0;
+static int g_svs_looked = 0;   /* g_svs_b is set, or stays 0 */
+/* The build's row, on an Asian CIC only; 0: nothing of this ever runs. */
+static const SvsBuild* svs_build() {
+    if (!g_svs_looked && g_iba_profile) {
+        const SvsBuild* b = 0;
+        int asn = cic_asn_env() || cic_asn_program(CIC_PROGRAM_DIR);
+        for (unsigned i = 0; asn && i < sizeof kSvsBuilds / sizeof kSvsBuilds[0]; ++i)
+            if (str_eq(kSvsBuilds[i].profile, g_iba_profile->name)) b = &kSvsBuilds[i];
+        if (asn && !b) clog("svs: this HmiMain build has no row, a missing speech language stays missing");
+        g_svs_b = b; g_svs_looked = 1;
+    }
+    return g_svs_b;
+}
+static int svs_read(int fd, unsigned long addr, void* buf, unsigned n) {
+    if (addr < 0x1000UL || addr > 0x7fffffffUL - n || (addr & 3) || !n) return 0;
+    if (lseek(fd, (long)addr, 0) != (long)addr) return 0;
+    return read(fd, buf, n) == (int)n;
+}
+static int svs_word(int fd, unsigned long addr, unsigned& v) { return svs_read(fd, addr, &v, sizeof v); }
+/* A property of HmiMain's: an object of the class whose vtable is vt. */
+static int svs_is(int fd, unsigned long obj, unsigned long vt) {
+    unsigned v = 0;
+    return svs_word(fd, obj, v) && v == vt + 8;
+}
+static int svs_look(int fd, const SvsBuild* b, SvsSnap& s) {
+    static void* self = 0;
+    static unsigned long inst = 0, v_lang = 0, v_langs = 0, v_dialog = 0, v_menu = 0;
+    if (!self) {
+        self = dlopen(0, 2);
+        inst = (unsigned long)dlsym(self, "_ZN17CSpeechAppManager9pInstanceE");
+        v_lang = (unsigned long)dlsym(self, "_ZTVN11CPxyISpeech12CSVSLanguageE");
+        v_langs = (unsigned long)dlsym(self, "_ZTVN11CPxyISpeech22CAvailableSVSLanguagesE");
+        v_dialog = (unsigned long)dlsym(self, "_ZTVN11CPxyISpeech20CISpeechDialogStatusE");
+        v_menu = (unsigned long)dlsym(self, "_ZTVN23CPxyManMachineInterface16CCurrentLanguageE");
+    }
+    if (!inst || !v_lang || !v_langs || !v_menu || (b->dialog && !v_dialog)) return SVS_READ_NEVER;
+    unsigned sig[8];
+    if (!svs_read(fd, b->set, sig, sizeof sig)) return SVS_READ_NEVER;
+    for (unsigned i = 0; i < 8; ++i) if (sig[i] != b->sig[i]) return SVS_READ_NEVER;
+    const IbaLayout* l = iba_lay();
+    unsigned sam = 0, mmi = 0, speech = 0, sam2 = 0, count = 0, arr = 0;
+    if (!svs_word(fd, inst, sam) || !sam || !svs_word(fd, sam + b->mmi, mmi) || !mmi ||
+        !svs_word(fd, sam + b->speech, speech) || !speech) return SVS_READ_NOT_YET;
+    unsigned long lang = speech + b->lang, langs = speech + b->langs, menu = mmi + b->menu;
+    if (!svs_is(fd, lang, v_lang) || !svs_is(fd, langs, v_langs) || !svs_is(fd, menu, v_menu)) return SVS_READ_NOT_YET;
+    s.sam = sam; s.csvs = (unsigned)lang; s.dialog = 0;
+    if (!svs_word(fd, sam + b->cur, s.cur) || !svs_word(fd, sam + b->target, s.target) ||
+        !svs_word(fd, lang + l->prop_data, s.data) || !svs_word(fd, menu + l->prop_data, s.menu) ||
+        !svs_word(fd, langs + l->hsct_count, count) || !svs_word(fd, langs + l->hsct_array, arr)) return SVS_READ_NOT_YET;
+    if (b->dialog && (!svs_is(fd, speech + b->dialog, v_dialog) || !svs_word(fd, speech + b->dialog + l->prop_data, s.dialog)))
+        return SVS_READ_NOT_YET;
+    s.count = count & 0xff; s.listed = s.offered = 0;   /* a byte; its word read whole */
+    for (unsigned i = 0; i < s.count; ++i) {
+        unsigned v = 0;
+        if (!svs_word(fd, arr + 4UL * i, v)) return SVS_READ_NOT_YET;
+        if (v == s.menu) s.listed = 1;
+        if (v == SVS_LANG_EN_US) s.offered = 1;
+    }
+    return svs_word(fd, inst, sam2) && sam2 == sam ? SVS_READ_OK : SVS_READ_NOT_YET;
+}
+struct SvsCar {
+    const SvsBuild* b; long now;
+    int session() { return voice_session(); }
+    int bye() { return g_bye; }
+    int wanted() { return g_cp_voice_wanted() || voice_ptt_wanted(now); }
+    int idle() {
+        static const unsigned short busy[] = {CONN_MIC, CONN_VOICE, 0x58};
+        if (!g_iba.ready || g_iba_suspended) return 0;
+        if (hsct_has(kPhoneConns, sizeof kPhoneConns / sizeof kPhoneConns[0], 0) == 1) return -1;
+        /* g_iba.stopping is no sign of a close: it stays set after one, until the next display start */
+        return g_v.st == V_IDLE && !g_iba.pending() && !prompt_in_flight() &&
+               g_auto_player.phase != AUTO_STARTING && g_auto_player.phase != AUTO_STOPPING &&
+               hsct_has(busy, sizeof busy / sizeof busy[0], 0) == 0;
+    }
+    int read(SvsSnap& s) {
+        char path[48]; unsigned n = put_str(path, 0, "/proc/"); n = put_int(path, n, getpid());
+        n = put_str(path, n, "/as"); path[n] = 0;
+        int fd = open(path, 0);
+        if (fd < 0) return SVS_READ_NOT_YET;
+        int r = svs_look(fd, b, s);
+        close(fd);
+        return r;
+    }
+    int set(const SvsSnap& s, unsigned lang) {
+        typedef int (*Set)(void*, unsigned);
+        return ((Set)b->set)((void*)(unsigned long)s.csvs, lang);
+    }
+    void log(const char* t) { clog(t); }
+    void log(const char* t, int v) { clog_val(t, v); }
+};
+static int svs_needs_tick() { return voice_lib() && svs_build() && g_svs.needs_tick(voice_session(), g_bye); }
+/* HMI thread. 1: 0x31 waits, the speech language is on its way. */
+static int svs_tick(long now) {
+    const SvsBuild* b = svs_build();
+    if (!voice_lib() || !b || pthread_self() != g_iba_tid) return 0;
+    SvsCar car = {b, now};
+    g_svs.tick(car, now);
+    return g_svs.hold(car, now);
+}
 /* 0x80 is ours per the player's state (requested, granted, not released). */
 static int media_held() { return g_iba.ready && g_iba.result[CPL_OP_AUDIO] == 1 && !g_iba.sent[CPL_OP_RELEASE]; }
 static int voice_media_displaced() { return g_v.media_displaced; }
@@ -1956,16 +2074,20 @@ static void voice_hsct_seen() {
     if (g_v.st == V_ON) voice_hsct_report("changed", 0);
 }
 static void voice_granted() {
-    g_v.st = V_ON; g_v.tries = 0; g_v.media_tries = 0; g_v.media_retry_at = 0; g_voice_note = "";
+    g_v.st = V_ON; g_v.tries = 0; g_v.given_up = 0; g_v.media_tries = 0; g_v.media_retry_at = 0; g_voice_note = "";
     if (media_held()) g_v.media_displaced = 1;
     voice_hsct_report("0x31 granted", 1);
     g_cp_voice_conn(1);
     clog_val("voice: 0x31 granted, media 0x80 displaced", g_v.media_displaced);
 }
-static void voice_refused(long now) {
-    g_v.st = V_IDLE; ++g_v.tries; g_v.retry_at = now + CPL_VOICE_RETRY_MS;
+static void voice_refused(long now, int answered) {
+    g_v.st = V_IDLE; ++g_v.tries;
+    g_v.retry_at = now + (g_v.tries < CPL_VOICE_TRIES ? CPL_VOICE_RETRY_MS : CPL_VOICE_SLOW_MS);
     clog_val("voice: 0x31 refused, attempt", g_v.tries);
-    if (g_v.tries >= CPL_VOICE_TRIES) { g_voice_note = CPL_MSG_NOTE_MIC_REFUSED; clog("voice: 0x31 given up for this voice episode"); }
+    if (g_v.tries < CPL_VOICE_TRIES) return;
+    g_voice_note = CPL_MSG_NOTE_MIC_REFUSED;
+    if (!answered) { g_v.given_up = 1; clog("voice: 0x31 given up for this voice episode"); }
+    else if (g_v.tries == CPL_VOICE_TRIES) clog_val("voice: 0x31 asked for again while the mic is open, every ms", CPL_VOICE_SLOW_MS);
 }
 static void voice_media_failed(long now) {
     g_v.st = V_IDLE; ++g_v.media_tries; g_v.media_retry_at = now + CPL_MEDIA_RETRY_MS;
@@ -1986,7 +2108,7 @@ static void voice_unanswered(long now) {
     unsigned h = iba_handle();
     if (iba_before("take back 0x31"))
         clog_val("voice: 0x31 taken back, rc", ((Connection)iba_a(0x08b9d460UL))(iba_cm(CM_REMOVE), (unsigned short)h, CONN_VOICE));
-    voice_refused(now);
+    voice_refused(now, 0);
 }
 /* Sends one request through the audio connection proxy; 1 if the call accepted it. */
 static int voice_issue(int st, int conn, long now) {
@@ -2006,7 +2128,7 @@ static int voice_result(int release, unsigned h, int ok) {
     if (!voice_in_flight() || h != g_v.handle || release != (g_v.st == V_REL)) return 0;
     if (pthread_self() != g_iba_tid) { g_iba_suspended = 1; return 1; }
     long now = mono_ms();
-    if (g_v.st == V_REQ) { if (ok) voice_granted(); else voice_refused(now); }
+    if (g_v.st == V_REQ) { if (ok) voice_granted(); else voice_refused(now, 1); }
     else if (g_v.st == V_REL) { g_v.st = V_IDLE; clog_val("voice: 0x31 released, ok", ok); }
     else if (ok) {
         g_v.st = V_IDLE; g_v.media_displaced = 0; g_voice_note = ""; clog_media("back after voice", 1);
@@ -2015,7 +2137,6 @@ static int voice_result(int release, unsigned h, int ok) {
     else voice_media_failed(now);
     return 1;
 }
-static int prompt_in_flight();
 /* A display start waits for an answer on its way; 0x31 itself does not hold it (audio_later), nor does 0x58. */
 static int voice_blocks_begin() { return voice_in_flight() || prompt_in_flight(); }
 /* HMI thread. A voice-key press sent to the phone as Siri: request 0x31 immediately from the press for
@@ -2029,22 +2150,29 @@ static int voice_ptt_wanted(long now) {
 static int voice_needs_tick() {
     if (!voice_lib()) return 0;
     if (g_v.st != V_IDLE || g_v.begin_wait) return 1;
+    if (g_v.tries) return 1;   /* one more tick to see that nothing is wanted */
     if (voice_session() && (g_cp_voice_wanted() || voice_ptt_wanted(mono_ms()))) return 1;
     return g_v.media_displaced && g_auto_player.phase == AUTO_PLAYING && g_v.media_tries < CPL_MEDIA_TRIES;
+}
+static void voice_episode_over() {
+    g_v.tries = 0; g_v.given_up = 0; g_v.retry_at = 0;
+    if (g_v.media_tries < CPL_MEDIA_TRIES) g_voice_note = "";
 }
 static void voice_tick(void* app, long now) {
     if (!voice_lib()) return;
     int session = voice_session();
-    int phone = session && g_cp_voice_wanted();
+    int phone = session ? g_cp_voice_wanted() : 0;   /* 2: the mic is open, 1: voice audio only */
     int wanted = phone || (session && voice_ptt_wanted(now));
     if (wanted) g_v.last_want = now;
     int say = phone ? 1 : wanted ? 2 : 0;
     if (say != g_v.logged_want) { g_v.logged_want = say; clog_val("voice wanted (1 phone, 2 voice key only)", say); }
+    if (!wanted) voice_episode_over();
     if (voice_in_flight()) {
         if ((unsigned long)(now - g_v.since) <= (unsigned long)CPL_VOICE_ACK_MS) return;
         if (g_v.st == V_REQ) voice_unanswered(now);
         else if (g_v.st == V_REL) { clog("voice: no answer to the 0x31 release, taken as released"); g_v.st = V_IDLE; }
         else { clog("voice: no answer to audio 0x80 again"); voice_media_failed(now); }
+        if (!wanted) voice_episode_over();   /* not counted for the next one */
         return;
     }
     /* Voice before the picture was ever shown: the check registers the listeners. */
@@ -2061,10 +2189,13 @@ static void voice_tick(void* app, long now) {
         return;
     }
     if (g_iba.audio_later && session && !wanted && !g_iba.stopping) { g_iba.audio_later = 0; clog("voice: 0x31 is free -> audio 0x80 for the running display"); }
-    if (!wanted) { g_v.tries = 0; g_v.retry_at = 0; if (g_v.media_tries < CPL_MEDIA_TRIES) g_voice_note = ""; }
+    /* The slow tries: only for the open mic, and not while ent_lost() waits to see whether 0x80 comes back (each
+       request starts that over). */
+    int slow_ok = phone == 2 && !g_v.given_up && !(phase == AUTO_PLAYING && g_ent_gone_ms);
     if (wanted && !g_v.begin_wait && (phase == AUTO_IDLE || phase == AUTO_PLAYING) &&
-        g_v.tries < CPL_VOICE_TRIES && (long)(now - g_v.retry_at) >= 0) {
-        if (!voice_issue(V_REQ, CONN_VOICE, now)) voice_refused(now);
+        (g_v.tries < CPL_VOICE_TRIES || slow_ok) && (long)(now - g_v.retry_at) >= 0) {
+        if (svs_tick(now)) return;   /* here too: the voice key comes without an executor job */
+        if (!voice_issue(V_REQ, CONN_VOICE, now)) voice_refused(now, 1);
         return;
     }
     if (!wanted && g_v.media_displaced && phase == AUTO_PLAYING && !g_iba.stopping && media_held() &&
@@ -2588,6 +2719,7 @@ static void auto_tick(void* app) {
         media_unanswered(now);
         g_auto_player.tick(b, now);
         ent_renew_tick(now);
+        svs_tick(now);
         voice_tick(app, now);
         prompt_tick(app, now);
         bg_tick(app, b, now);
@@ -2623,8 +2755,11 @@ static void auto_tick(void* app) {
     }
     if (!g_cam) menu_hold(mono_ms());
     int voice = !abort && (voice_needs_tick() || prompt_needs_tick());
+    int svs = !abort && svs_needs_tick();
     pthread_mutex_lock(g_auto_mtx);
     g_auto_need_tick = !g_auto_abort && (g_auto_player.active() || voice || g_v.begin_wait || g_rgb_pending);
+    g_svs_wake = !g_auto_abort && !g_auto_shutdown && svs;
+    if (g_svs_wake) g_hmi_jobs |= JOB_SVS;
     g_auto_phase_seen = g_auto_player.phase;
     pthread_mutex_unlock(g_auto_mtx);
 }
@@ -2648,7 +2783,9 @@ static void* auto_worker(void*) {
         if (!finish && auto_pending()) {
             pthread_mutex_lock(g_auto_mtx);
             int idle = !g_auto_command && g_auto_phase_seen == AUTO_IDLE && !g_auto_abort;
-            int prep_only = idle && g_hmi_jobs == JOB_PREP, connect = idle && (g_hmi_jobs & JOB_CONNECT_AUTO) != 0;
+            int quiet = g_hmi_jobs == JOB_PREP || (g_hmi_jobs && !(g_hmi_jobs & ~(JOB_PREP | JOB_SVS)) &&
+                                                   !voice_needs_tick() && !prompt_needs_tick());
+            int prep_only = idle && quiet, connect = idle && (g_hmi_jobs & JOB_CONNECT_AUTO) != 0;
             pthread_mutex_unlock(g_auto_mtx);
             if (connect && ao_waits()) prep_only = 1; else connect = 0;
             if (!waiting || (prep_wait && !prep_only)) { waiting = mono_ms(); told_late = 0; }
@@ -2671,6 +2808,9 @@ static void* auto_worker(void*) {
         }
         if (finish) {
             pthread_mutex_lock(g_auto_mtx);
+            /* A final disconnect tick may have arrived between the idle check
+             * and this lock. Drop only failed work, never a newly queued restore. */
+            if (queue_failed >= 4 || g_auto_abort || g_auto_shutdown) g_hmi_jobs &= ~JOB_SVS;
             if (!g_auto_shutdown && (g_auto_command || g_hmi_jobs)) { g_auto_abort = 0; g_auto_need_tick = 1; waiting = 0; queue_failed = 0; }
             else { g_auto_worker = 0; g_hmi_jobs = 0; pthread_mutex_unlock(g_auto_mtx); return 0; }
             pthread_mutex_unlock(g_auto_mtx);
@@ -2722,12 +2862,19 @@ static int hmi_post(int job) {
     pthread_mutex_lock(g_auto_mtx); g_hmi_jobs |= job; pthread_mutex_unlock(g_auto_mtx);
     return auto_request(0);
 }
+static int svs_wake_needed() {
+    if (!g_auto_ready) return 0;
+    pthread_mutex_lock(g_auto_mtx);
+    int wake = g_svs_wake && !g_auto_worker;
+    pthread_mutex_unlock(g_auto_mtx);
+    return wake;
+}
 static void auto_runtime_init() {
     if (!g_auto_ready) g_auto_ready = pthread_mutex_init(g_auto_mtx, 0) == 0;
     if (!g_iba_queue_ready) g_iba_queue_ready = pthread_mutex_init(g_iba_queue_mtx, 0) == 0;
     if (!g_auto_ready || !g_iba_queue_ready) return;
     pthread_mutex_lock(g_iba_queue_mtx); ++g_iba_epoch; if (!g_iba_epoch) ++g_iba_epoch; pthread_mutex_unlock(g_iba_queue_mtx);
-    pthread_mutex_lock(g_auto_mtx); g_auto_shutdown = 0; g_auto_worker = 0; g_auto_command = 0; g_auto_need_tick = 0; g_auto_abort = 0; g_hmi_jobs = 0; g_run_fn = 0; g_run_arg = 0; g_auto_phase_seen = AUTO_IDLE; g_auto_text[0] = 0; pthread_mutex_unlock(g_auto_mtx);
+    pthread_mutex_lock(g_auto_mtx); g_svs_wake = 0; g_auto_shutdown = 0; g_auto_worker = 0; g_auto_command = 0; g_auto_need_tick = 0; g_auto_abort = 0; g_hmi_jobs = 0; g_run_fn = 0; g_run_arg = 0; g_auto_phase_seen = AUTO_IDLE; g_auto_text[0] = 0; pthread_mutex_unlock(g_auto_mtx);
     g_auto_player.reset();
 }
 static void auto_runtime_shutdown() {
@@ -3097,6 +3244,8 @@ static void* cp_poll_thread(void*) {
     char st[96];
     int live_req = 0, dsp_ok = 0, hidden_req = 0, aux_wait_said = 0, prep_posted = 0;
     long pic_ms = 0;
+    const int check_svs = voice_lib() && (cic_asn_env() || cic_asn_program(CIC_PROGRAM_DIR));
+    int svs_first = check_svs;
     clog("=== CarPlay session ===");
     g_aux = 0;
     aux_start();                                 /* first: it runs while the DSP link, the probe and the phone do */
@@ -3147,6 +3296,7 @@ static void* cp_poll_thread(void*) {
         /* Voice with the picture hidden: the executor worker is idle then, wake it
            (it keeps ticking while voice_needs_tick()). */
         if (((voice_lib() && g_cp_voice_wanted()) || (prompt_lib() && g_cp_prompt_wanted())) && !auto_busy_control()) hmi_post(JOB_VOICE);
+        if (check_svs && (svs_first || svs_wake_needed()) && hmi_post(JOB_SVS)) svs_first = 0;
         if (!g_cp_busy()) break;
     }
     /* also with no request of ours open: Connect asks for the display too (do_connect) */
@@ -3154,6 +3304,7 @@ static void* cp_poll_thread(void*) {
     /* 0x31 still held (voice with the picture hidden): the worker releases it once it
        sees the session gone; wake it in case it is idle. */
     if ((g_v.st != V_IDLE || g_p.st != P_IDLE) && !auto_busy_control()) hmi_post(JOB_VOICE);
+    if (check_svs) hmi_post(JOB_SVS);   /* decide on restoration on the HMI thread */
     keys_restore();
     dsp_release();
     ao_done(g_session_shown, g_bye);

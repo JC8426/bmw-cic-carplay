@@ -11,7 +11,7 @@
  * CPPlugin), sent to the phone as the accessory's firmware version, written to
  * the stick's VERSION by cpl/tools/build.py (the installer's first line). Set
  * it for every stick. */
-#define CPL_VERSION "2026.12.30"
+#define CPL_VERSION "2027.1.1"
 #define CPL_DIR                                                                \
   "/mnt/hbdebug/cpl" /* HDD: binaries + MFi identity (installer) */
 #define CPL_LOGS_ON CPL_DIR "/logs.on" /* exists = logging enabled */
@@ -206,8 +206,11 @@
   5000 /* no answer to a 0x31 / 0x58 request by then: granted only if the      \
           connection table lists it; a release: taken as released */
 #define CPL_VOICE_TRIES                                                        \
-  3 /* 0x31 refused this many times in one voice episode: given up */
+  3 /* 0x31 refused this many times in one voice episode: asked for again      \
+       only while the phone has the mic open, every CPL_VOICE_SLOW_MS; not     \
+       answered at all the last time: given up */
 #define CPL_VOICE_RETRY_MS 3000
+#define CPL_VOICE_SLOW_MS 5000
 #define CPL_MEDIA_TRIES                                                        \
   3 /* the media connection 0x80 requested again after voice, at most */
 #define CPL_MEDIA_RETRY_MS 2000
